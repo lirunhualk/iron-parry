@@ -1,0 +1,105 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const E = require('../game/engine.js');
+const source = fs.readFileSync(process.env.IRON_MAIN_FOR_TEST || require.resolve('../game/main.js'), 'utf8');
+
+// Exercise the actual browser glue and real combat engine with a controlled RAF and clock.
+// Rendering and DOM are stubs: the test is about input timing, not graphics performance.
+function harness(incoming = true) {
+  let clock = 1000, frame, state;
+  const inputs = [], nodes = new Map();
+  function target(tagName = 'DIV') {
+    const listeners = new Map();
+    return { tagName, dataset: {}, style: {}, classList: { add(){}, remove(){}, toggle(){} },
+      addEventListener(type, fn) { if (!listeners.has(type)) listeners.set(type, []); listeners.get(type).push(fn); },
+      fire(type, extra = {}) { for (const fn of listeners.get(type) || []) fn({ type, target: this, timeStamp: clock, preventDefault(){}, ...extra }); },
+      setAttribute(){}, focus(){}, setPointerCapture(){}, replaceChildren(){}, append(){}, querySelectorAll(){ return []; } };
+  }
+  const root = target(), doc = target(), touch = target('BUTTON'); touch.dataset.act = 'guard';
+  function node(id) { if (!nodes.has(id)) nodes.set(id, target(id === 'arena' ? 'CANVAS' : 'DIV')); return nodes.get(id); }
+  node('quality').value = 'auto'; node('touchControls').querySelectorAll = () => [touch];
+  doc.getElementById = node; doc.createElement = () => target();
+  Object.assign(root, {
+    document: doc, performance: { now: () => clock }, localStorage: { getItem(){}, setItem(){} },
+    requestAnimationFrame(fn) { frame = fn; }, matchMedia: () => ({ matches: false }),
+    IronParryEngine: { ...E, create() {
+      state = E.create();
+      if (incoming) {
+        Object.assign(state.player, { x: 400, y: 350, face: 1 });
+        Object.assign(state.boss, { x: 510, y: 350, face: -1, action: 'windup', timer: E.STEP / 2, actionDuration: E.ATTACKS.cut.windup, attack: 'cut', aimX: -1, aimY: 0, attackHit: false, queued: [] });
+      }
+      return state;
+    }, step(s, input) { inputs.push({ ...input }); E.step(s, input); } },
+    IronParryRenderer: class { constructor(){ this.particles=[]; this.rings=[]; this.floaters=[]; } resize(){} draw(){} consume(){} },
+    IronParryAudio: class { unlock(){} consume(){} }
+  });
+  vm.runInNewContext(source, root);
+  const at = (time, fn) => { clock = time; fn(); };
+  const raf = time => at(time, () => frame(time));
+  raf(1000); node('primary').fire('click');
+  return { at, raf, node, touch, root, doc, inputs, get state(){ return state; }, key(time, code, down = true) { at(time, () => root.fire(down ? 'keydown' : 'keyup', { code, target: node('arena') })); } };
+}
+function replay(frames, events, incoming = true) {
+  const h = harness(incoming);
+  const agenda = [...frames.map(t => [t, () => h.raf(t)]), ...events.map(([t, fn]) => [t, () => h.at(t, () => fn(h))])].sort((a,b) => a[0] - b[0]);
+  for (const [, fn] of agenda) fn();
+  return h;
+}
+const press = (code, down = true) => h => h.root.fire(down ? 'keydown' : 'keyup', { code, target: h.node('arena') });
+const fast = [1017,1034,1051];
+const slow = [1051];
+test('a late guard cannot retroactively deflect an earlier hit at slower frame rates', () => {
+  for (const frames of [fast, [1034,1051], slow]) {
+    const h = replay(frames, [[1031,press('KeyK')]]);
+    assert.equal(h.state.tick, 3);
+    assert.equal(h.state.player.hp, 83);
+    assert.equal(h.state.stats.deflects, 0);
+    assert.deepEqual(h.inputs.map(i => i.guardPressed), [false,true,false]);
+  }
+});
+test('an early tap, including release before the first RAF, deflects consistently', () => {
+  for (const frames of [fast,slow]) {
+    const h = replay(frames, [[1008,press('KeyK')],[1012,press('KeyK',false)]]);
+    assert.equal(h.state.player.hp, 100);
+    assert.equal(h.state.stats.deflects, 1);
+    assert.deepEqual(h.inputs.map(i => i.guardHeld), [false,false,false]);
+  }
+});
+test('movement key down/up and independent key aliases are applied at matching ticks', () => {
+  const events = [[1008,press('KeyD')],[1020,press('ArrowRight')],[1027,press('KeyD',false)],[1040,press('ArrowRight',false)]];
+  const a = replay(fast,events,false), b = replay(slow,events,false);
+  assert.deepEqual(a.inputs,b.inputs);
+  assert.deepEqual(b.inputs.map(i=>i.x),[1,1,0]);
+  assert.deepEqual(a.state,b.state);
+});
+test('mouse and touch guard edges preserve chronological down/up and independent sources', () => {
+  for (const frames of [fast,slow]) {
+    const mouse = { pointerId: 1, pointerType:'mouse', button:2, buttons:2 };
+    const finger = { pointerId: 2, pointerType:'touch', button:0, buttons:1 };
+    const h = replay(frames, [[1008,h=>h.node('arena').fire('pointerdown',mouse)], [1020,h=>h.touch.fire('pointerdown',finger)], [1027,h=>h.root.fire('pointerup',{ ...mouse, buttons:0 })], [1040,h=>h.root.fire('pointercancel',finger)]]);
+    assert.deepEqual(h.inputs.map(i=>i.guardHeld),[true,true,false]);
+    assert.equal(h.state.player.hp,100);
+  }
+});
+test('pause/resume, blur, and restart discard pending and held input and stale time', () => {
+  const h = harness(false);
+  h.key(1008,'KeyD'); h.at(1010,()=>h.node('pause').fire('click')); h.raf(1200);
+  h.at(2000,()=>h.node('pause').fire('click')); h.raf(2000); h.raf(2017);
+  assert.equal(h.state.tick,1); assert.equal(h.inputs[0].x,0);
+  h.key(2020,'KeyK'); h.key(2021,'KeyD'); h.at(2022,()=>h.root.fire('blur'));
+  assert.equal(h.state.paused,true);
+  h.at(2100,()=>h.node('secondary').fire('click')); h.raf(2117);
+  assert.equal(h.state.tick,1);
+  assert.equal(h.inputs.at(-1).guardPressed,false); assert.equal(h.inputs.at(-1).x,0);
+});
+test('capped catch-up uses recent input times and reports raw RAF rate', () => {
+  const h = harness(false);
+  h.key(1200,'KeyK'); h.raf(1250);
+  assert.equal(h.state.tick,6);
+  assert.deepEqual(h.inputs.map(i=>i.guardPressed),[false,false,true,false,false,false]);
+  for(let t=1500;t<=2250;t+=250) h.raf(t);
+  assert.equal(h.node('fps').textContent,'4 FPS');
+});

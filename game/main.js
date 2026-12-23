@@ -6,8 +6,10 @@
   try { renderer = new root.IronParryRenderer(canvas); }
   catch (_) { $('screenTitle').textContent = '需要 Canvas 2D'; $('screenBody').textContent = '请用支持 Canvas 2D 的新版 Microsoft Edge、Chrome 或 Firefox 打开。'; primary.disabled = true; return; }
   const audio = new root.IronParryAudio();
-  let state = E.create(), ready = false, paused = false, last = 0, accumulator = 0, frameCount = 0, frameTime = 0, slowWindows = 0, actualQuality = 'medium';
+  let state = E.create(), ready = false, paused = false, last = null, accumulator = 0, frameCount = 0, frameTime = 0, slowWindows = 0, actualQuality = 'medium';
   const activeKeys = new Set(), activePointers = new Map(), presses = new Map();
+  // Device state suppresses repeated events; simulation state advances only at tick boundaries.
+  const simHeld = new Map(), edges = [];
   const KEYS = { KeyW: 'up', ArrowUp: 'up', KeyA: 'left', ArrowLeft: 'left', KeyS: 'down', ArrowDown: 'down', KeyD: 'right', ArrowRight: 'right', KeyJ: 'attack', KeyK: 'guard', Space: 'dodge', KeyL: 'dodge', KeyQ: 'heal', KeyF: 'execute' };
   const actionNames = ['attack', 'guard', 'dodge', 'heal', 'execute'];
   const coarse = root.matchMedia && root.matchMedia('(pointer: coarse)').matches;
@@ -29,19 +31,48 @@
   if (typeof ResizeObserver !== 'undefined') new ResizeObserver(resize).observe(stage);
   else root.addEventListener('resize', resize);
   function resetInputs() {
-    activeKeys.clear(); activePointers.clear(); presses.clear();
+    activeKeys.clear(); activePointers.clear(); presses.clear(); simHeld.clear(); edges.length = 0;
     document.querySelectorAll('.touch-controls .active').forEach(el => el.classList.remove('active'));
   }
-  const pressed = action => { if (actionNames.includes(action)) presses.set(action, performance.now() + (action === 'guard' ? 115 : 165)); };
-  function pointerHeld(action) { return Array.from(activePointers.values()).some(v => v.action === action); }
-  function held(action) { return [...activeKeys].some(code => KEYS[code] === action) || pointerHeld(action); }
-  function inputFrame() {
-    const t = performance.now(), input = { x: Number(held('right')) - Number(held('left')), y: Number(held('down')) - Number(held('up')), guardHeld: held('guard') };
+  function edge(source, action, down, event) {
+    const now = performance.now();
+    // Modern DOM timestamps share performance.now's clock. Fall back for synthetic/legacy timestamps.
+    const stamp = event?.timeStamp;
+    const at = Number.isFinite(stamp) && stamp >= 0 && stamp <= now ? stamp : now;
+    const item = { source, action, down, at };
+    // Input dispatch can be delayed/out of order. Keep a stable timestamp order.
+    let i = edges.length;
+    while (i && edges[i-1].at > at) i--;
+    edges.splice(i, 0, item);
+  }
+  function setPointer(key, value, event) {
+    if (activePointers.has(key)) return;
+    activePointers.set(key, value); edge(`p:${key}`, value.action, true, event);
+  }
+  function clearPointer(key, event) {
+    const value = activePointers.get(key); if (!value) return;
+    activePointers.delete(key); edge(`p:${key}`, value.action, false, event);
+    value.element?.classList.remove('active');
+  }
+  function held(action) { for (const value of simHeld.values()) if (value === action) return true; return false; }
+  function inputFrame(tick) {
+    // A late key or pointer event cannot defend against an earlier simulated impact.
+    while (edges.length && edges[0].at <= tick + 1e-6) {
+      const {source, action, down, at} = edges.shift();
+      if (down) {
+        simHeld.set(source, action);
+        if (actionNames.includes(action)) presses.set(action, at + (action === 'guard' ? 115 : 165));
+      } else simHeld.delete(source);
+    }
+    const input = { x: Number(held('right')) - Number(held('left')), y: Number(held('down')) - Number(held('up')), guardHeld: held('guard') };
     for (const action of actionNames) {
-      if (presses.has(action) && presses.get(action) < t) presses.delete(action);
+      if (presses.has(action) && presses.get(action) < tick) presses.delete(action);
       input[`${action}Pressed`] = presses.has(action);
     }
     return input;
+  }
+  function resetClock() {
+    last = performance.now(); accumulator = 0; frameTime = 0; frameCount = 0; slowWindows = 0;
   }
   function consumeInput(before, input) {
     // Keep a brief attack/dodge buffer through recovery; remove after a real action or expiry.
@@ -73,7 +104,7 @@
     primary.focus({ preventScroll: true });
   }
   function start() {
-    state = E.create(); ready = true; paused = false; accumulator = 0; resetInputs(); renderer.particles.length = 0; renderer.rings.length = 0; renderer.floaters.length = 0; renderer.shake = renderer.flare = 0;
+    state = E.create(); ready = true; paused = false; resetClock(); resetInputs(); renderer.particles.length = 0; renderer.rings.length = 0; renderer.floaters.length = 0; renderer.shake = renderer.flare = 0;
     screen.hidden = true; stage.dataset.mode = 'playing'; $('pause').disabled = false; $('pause').textContent = '暂停 Esc';
     audio.unlock(); canvas.focus?.({ preventScroll: true });
     updateHud();
@@ -82,7 +113,7 @@
     if (!ready || state.mode !== 'playing') return;
     const next = force === null ? !paused : Boolean(force);
     if (paused === next) return;
-    paused = next; state.paused = next; accumulator = 0; resetInputs();
+    paused = next; state.paused = next; resetClock(); resetInputs();
     stage.dataset.mode = paused ? 'pause' : 'playing'; $('pause').textContent = paused ? '继续 Esc' : '暂停 Esc';
     if (paused) showScreen('pause'); else { screen.hidden = true; audio.unlock(); canvas.focus?.({ preventScroll: true }); }
   }
@@ -94,9 +125,9 @@
     if (event.code === 'Escape') { event.preventDefault(); togglePause(); return; }
     if (!KEYS[event.code] || !ready || paused || state.mode !== 'playing' || /^(SELECT|INPUT|TEXTAREA|BUTTON)$/.test(event.target?.tagName) && event.target !== canvas) return;
     event.preventDefault(); if (event.repeat || activeKeys.has(event.code)) return;
-    activeKeys.add(event.code); pressed(KEYS[event.code]);
+    activeKeys.add(event.code); edge(`k:${event.code}`, KEYS[event.code], true, event);
   });
-  root.addEventListener('keyup', event => { if (activeKeys.has(event.code)) { activeKeys.delete(event.code); event.preventDefault(); } });
+  root.addEventListener('keyup', event => { if (activeKeys.has(event.code)) { activeKeys.delete(event.code); edge(`k:${event.code}`, KEYS[event.code], false, event); event.preventDefault(); } });
   canvas.tabIndex = 0;
   canvas.addEventListener('contextmenu', event => event.preventDefault());
   canvas.addEventListener('pointerdown', event => {
@@ -105,16 +136,16 @@
     if (event.button !== 0 && event.button !== 2) return;
     event.preventDefault(); canvas.focus({ preventScroll: true });
     const act = event.button === 2 ? 'guard' : 'attack';
-    activePointers.set(`${event.pointerId}:${event.button}`, { action: act }); pressed(act);
+    setPointer(`${event.pointerId}:${event.button}`, { action: act }, event);
     if (event.button === 2) canvas.setPointerCapture?.(event.pointerId);
   });
   function releasePointer(event) {
     for (const [key, value] of activePointers) {
       if (!key.startsWith(`${event.pointerId}:`) || event.type === 'pointerup' && !key.endsWith(`:${event.button}`)) continue;
-      activePointers.delete(key); value.element?.classList.remove('active');
+      clearPointer(key, event);
     }
     if (event.pointerType === 'mouse' && event.buttons === 0) {
-      for (const [key, value] of activePointers) if (key.startsWith(`${event.pointerId}:`)) { activePointers.delete(key); value.element?.classList.remove('active'); }
+      for (const [key, value] of activePointers) if (key.startsWith(`${event.pointerId}:`)) { clearPointer(key, event); }
     }
   }
   root.addEventListener('pointerup', releasePointer); root.addEventListener('pointercancel', releasePointer);
@@ -123,15 +154,15 @@
   canvas.addEventListener('pointermove', event => {
     if (event.pointerType !== 'mouse' || !ready || paused || state.mode !== 'playing') return;
     const key = `${event.pointerId}:2`;
-    if ((event.buttons & 2) && !activePointers.has(key)) { activePointers.set(key, { action:'guard' }); pressed('guard'); }
-    if (!(event.buttons & 2)) activePointers.delete(key);
+    if ((event.buttons & 2) && !activePointers.has(key)) { setPointer(key, { action:'guard' }, event); }
+    if (!(event.buttons & 2)) clearPointer(key, event);
   });
   touch.querySelectorAll('button').forEach(button => {
     button.addEventListener('pointerdown', event => {
       if (!ready || paused || state.mode !== 'playing') return;
       event.preventDefault(); const action = button.dataset.act || button.dataset.move;
       const key = `${event.pointerId}:${event.button}`;
-      activePointers.set(key, { action, element: button }); pressed(action); button.classList.add('active'); button.setPointerCapture?.(event.pointerId);
+      setPointer(key, { action, element: button }, event); button.classList.add('active'); button.setPointerCapture?.(event.pointerId);
     });
     button.addEventListener('lostpointercapture', releasePointer);
     button.addEventListener('contextmenu', event => event.preventDefault());
@@ -162,14 +193,19 @@
     stage.dataset.deflects = String(state.stats.deflects); stage.dataset.playerHp = String(p.hp); stage.dataset.bossHp = String(b.hp); stage.dataset.phase = String(b.phase); stage.dataset.seals = String(b.seals);
   }
   function loop(now) {
-    const seconds = Math.min(.1, last ? (now - last) / 1000 : 0); last = now;
+    // RAF timestamps may predate a start/resume handler in the same frame.
+    now = last === null ? now : Math.max(now, last);
+    const elapsed = last === null ? 0 : (now - last) / 1000, seconds = Math.min(.1, elapsed); last = now;
     if (ready && !paused && state.mode === 'playing') {
-      frameTime += seconds; frameCount += 1;
+      frameTime += elapsed; frameCount += 1;
       accumulator += seconds; let steps = 0; let observedEvents = [];
-      while (accumulator >= E.STEP && steps < 6 && state.mode === 'playing') {
-        const input = inputFrame(), before = state.player.action;
+      while (accumulator + 1e-9 >= E.STEP && steps < 6 && state.mode === 'playing') {
+        // When long stalls are capped, retain the latest wall-clock interval;
+        // older input edges enter at the first retained tick, never before their timestamp.
+        const tick = now - (accumulator - E.STEP) * 1000;
+        const input = inputFrame(tick), before = state.player.action;
         E.step(state, input); consumeInput(before, input); observedEvents.push(...state.events);
-        accumulator -= E.STEP; steps += 1;
+        accumulator = Math.max(0, accumulator - E.STEP); steps += 1;
       }
       if (steps === 6 && accumulator > E.STEP) accumulator = E.STEP;
       if (observedEvents.length) { renderer.consume(observedEvents); audio.consume(observedEvents); }
