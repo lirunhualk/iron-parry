@@ -7,6 +7,7 @@
   catch (_) { $('screenTitle').textContent = '需要 Canvas 2D'; $('screenBody').textContent = '请用支持 Canvas 2D 的新版 Microsoft Edge、Chrome 或 Firefox 打开。'; primary.disabled = true; return; }
   const audio = new root.IronParryAudio();
   let state = E.create(), ready = false, paused = false, last = null, accumulator = 0, frameCount = 0, frameTime = 0, slowWindows = 0, actualQuality = 'medium';
+  let framePending = false;
   const activeKeys = new Set(), activePointers = new Map(), presses = new Map();
   // Device state suppresses repeated events; simulation state advances only at tick boundaries.
   const simHeld = new Map(), edges = [];
@@ -18,16 +19,23 @@
   function readPrefs() {
     try { const v = localStorage.getItem('iron-parry:quality'); if (['auto','high','medium','low'].includes(v)) qualityChoice.value = v; } catch (_) {}
   }
+  // Coalesce invalidations into a single RAF. Only active combat schedules another frame.
+  function requestFrame() {
+    if (framePending) return;
+    framePending = true; root.requestAnimationFrame(loop);
+  }
+  function isPlaying() { return ready && !paused && state.mode === 'playing'; }
   function applyQuality(value, persist = true) {
     if (value === 'auto') { actualQuality = coarse ? 'low' : 'medium'; }
     else actualQuality = value;
     if (persist) try { localStorage.setItem('iron-parry:quality', value); } catch (_) {}
     renderer.resize(actualQuality); slowWindows = 0; frameTime = 0; frameCount = 0;
     $('perfLabel').textContent = `${qualityChoice.value === 'auto' ? '自动 · ' : ''}${{low:'低画质',medium:'中画质',high:'高画质'}[actualQuality]}`;
+    requestFrame();
   }
   readPrefs(); applyQuality(qualityChoice.value, false);
   qualityChoice.addEventListener('change', () => { applyQuality(qualityChoice.value); if (ready && !paused) canvas.focus({ preventScroll: true }); });
-  function resize() { renderer.resize(actualQuality); }
+  function resize() { renderer.resize(actualQuality); requestFrame(); }
   if (typeof ResizeObserver !== 'undefined') new ResizeObserver(resize).observe(stage);
   else root.addEventListener('resize', resize);
   function resetInputs() {
@@ -107,7 +115,7 @@
     state = E.create(); ready = true; paused = false; resetClock(); resetInputs(); renderer.particles.length = 0; renderer.rings.length = 0; renderer.floaters.length = 0; renderer.shake = renderer.flare = 0;
     screen.hidden = true; stage.dataset.mode = 'playing'; $('pause').disabled = false; $('pause').textContent = '暂停 Esc';
     audio.unlock(); canvas.focus?.({ preventScroll: true });
-    updateHud();
+    updateHud(); requestFrame();
   }
   function togglePause(force = null) {
     if (!ready || state.mode !== 'playing') return;
@@ -116,6 +124,7 @@
     paused = next; state.paused = next; resetClock(); resetInputs();
     stage.dataset.mode = paused ? 'pause' : 'playing'; $('pause').textContent = paused ? '继续 Esc' : '暂停 Esc';
     if (paused) showScreen('pause'); else { screen.hidden = true; audio.unlock(); canvas.focus?.({ preventScroll: true }); }
+    requestFrame();
   }
   primary.addEventListener('click', () => paused ? togglePause(false) : start());
   secondary.addEventListener('click', start); $('pause').addEventListener('click', () => togglePause());
@@ -193,10 +202,12 @@
     stage.dataset.deflects = String(state.stats.deflects); stage.dataset.playerHp = String(p.hp); stage.dataset.bossHp = String(b.hp); stage.dataset.phase = String(b.phase); stage.dataset.seals = String(b.seals);
   }
   function loop(now) {
+    framePending = false;
     // RAF timestamps may predate a start/resume handler in the same frame.
     now = last === null ? now : Math.max(now, last);
     const elapsed = last === null ? 0 : (now - last) / 1000, seconds = Math.min(.1, elapsed); last = now;
-    if (ready && !paused && state.mode === 'playing') {
+    const wasPlaying = isPlaying();
+    if (wasPlaying) {
       frameTime += elapsed; frameCount += 1;
       accumulator += seconds; let steps = 0; let observedEvents = [];
       while (accumulator + 1e-9 >= E.STEP && steps < 6 && state.mode === 'playing') {
@@ -221,7 +232,9 @@
         }
       }
     } else accumulator = 0;
-    renderer.draw(state, !paused ? Math.min(seconds, .05) : 0); root.requestAnimationFrame(loop);
+    // Ready, pause and result scenes remain on the canvas without animation.
+    renderer.draw(state, wasPlaying ? Math.min(seconds, .05) : 0);
+    if (isPlaying()) requestFrame();
   }
-  updateHud(); root.requestAnimationFrame(loop);
+  updateHud(); requestFrame();
 })(globalThis);

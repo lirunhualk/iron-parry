@@ -4,9 +4,26 @@
 
 ## Surface/Windows 开玩
 
-1. 在 [GitHub 仓库](https://github.com/lirunhualk/iron-parry) 点击 **Code → Download ZIP** 并解压（或者 `git clone https://github.com/lirunhualk/iron-parry.git`）。
-2. 双击 `PLAY.cmd` 或 `index.html`，用 Microsoft Edge（推荐）或 Chrome 打开。**无需安装 Node、联网、安装任何依赖，也不需要独显。**
-3. 点击「拔刀 · 开始战斗」。默认自动画质，也可选低画质。
+**已克隆仓库（推荐）**：在 PowerShell 进入本地 `iron-parry` 目录，拉取最新版本后启动：
+
+```powershell
+git pull
+.\PLAY.cmd
+```
+
+也可以直接双击 `PLAY.cmd` 或 `index.html`，用 Microsoft Edge（推荐）或 Chrome 打开。
+
+**首次使用**：在 PowerShell 中切换到想保存游戏的目录，再运行：
+
+```powershell
+git clone https://github.com/lirunhualk/iron-parry.git
+cd iron-parry
+.\PLAY.cmd
+```
+
+没有 Git 时，可在 [GitHub 仓库](https://github.com/lirunhualk/iron-parry) 点击 **Code → Download ZIP**，解压后双击 `PLAY.cmd` 或 `index.html`。游戏运行**无需安装 Node、联网、安装任何依赖，也不需要独显**。
+
+点击「拔刀 · 开始战斗」。默认自动画质，也可选低画质。拉取新版后重新打开游戏即可，不需要重新安装。
 
 开发时（Node.js 18+）可运行 `npm start`，访问 `http://127.0.0.1:4173/`。所有游戏文件都是静态资源，可由任何静态 Web 服务托管，部署无需构建。
 
@@ -36,6 +53,7 @@
 
 - 零运行时依赖、无纹理下载、无三维引擎、无后端；原创 Canvas 几何场景和程序音效。
 - 缓存静态背景；品质分级限制内部画布宽度（高/中/低 1320/1000/760 像素）、设备像素比（至多 1.35）、粒子数量和动态点缀；自动模式连续两段低于 47 FPS 时降档，避免反复跳动。实际帧率在画面右下角可见。
+- 开始、暂停和结算画面静止时仅在首次显示、窗口尺寸或画质变化等需要刷新时绘制；战斗恢复后继续固定 60Hz 模拟。这减少了静止页面的绘制调用，实际功耗变化尚未真机测量。
 - `npm run check` 进行 JS 语法检查及确定性战斗、命中/弹反/格挡、闪避、姿态、治疗、阶段/胜负和可重复性测试。
 - 这是第一版可玩原型，不是 3D 开放世界。尚未在用户具体型号的 Surface 真机测帧；实际性能取决于 Surface 型号、电源模式、浏览器和屏幕缩放。若低画质仍有卡顿，请打开 Edge 硬件加速并关闭后台重负载应用。
 

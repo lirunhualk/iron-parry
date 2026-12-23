@@ -7,10 +7,10 @@ const E = require('../game/engine.js');
 const source = fs.readFileSync(process.env.IRON_MAIN_FOR_TEST || require.resolve('../game/main.js'), 'utf8');
 
 // Exercise the actual browser glue and real combat engine with a controlled RAF and clock.
-// Rendering and DOM are stubs: the test is about input timing, not graphics performance.
-function harness(incoming = true) {
-  let clock = 1000, frame, state;
-  const inputs = [], nodes = new Map();
+// Rendering and DOM are stubs: tests track input, render scheduling, and draw counts, not GPU performance.
+function harness(incoming = true, { autoStart = true, observer = false } = {}) {
+  let clock = 1000, state, observedResize;
+  const inputs = [], nodes = new Map(), frames = [], draws = [], sizes = [];
   function target(tagName = 'DIV') {
     const listeners = new Map();
     return { tagName, dataset: {}, style: {}, classList: { add(){}, remove(){}, toggle(){} },
@@ -24,7 +24,7 @@ function harness(incoming = true) {
   doc.getElementById = node; doc.createElement = () => target();
   Object.assign(root, {
     document: doc, performance: { now: () => clock }, localStorage: { getItem(){}, setItem(){} },
-    requestAnimationFrame(fn) { frame = fn; }, matchMedia: () => ({ matches: false }),
+    requestAnimationFrame(fn) { frames.push(fn); }, matchMedia: () => ({ matches: false }),
     IronParryEngine: { ...E, create() {
       state = E.create();
       if (incoming) {
@@ -33,14 +33,16 @@ function harness(incoming = true) {
       }
       return state;
     }, step(s, input) { inputs.push({ ...input }); E.step(s, input); } },
-    IronParryRenderer: class { constructor(){ this.particles=[]; this.rings=[]; this.floaters=[]; } resize(){} draw(){} consume(){} },
+    IronParryRenderer: class { constructor(){ this.particles=[]; this.rings=[]; this.floaters=[]; } resize(quality){ sizes.push(quality); } draw(s, dt){ draws.push({ mode:s.mode, paused:s.paused, tick:s.tick, dt }); } consume(){} },
     IronParryAudio: class { unlock(){} consume(){} }
   });
+  if (observer) root.ResizeObserver = class { constructor(fn) { observedResize = fn; } observe() {} };
   vm.runInNewContext(source, root);
   const at = (time, fn) => { clock = time; fn(); };
-  const raf = time => at(time, () => frame(time));
-  raf(1000); node('primary').fire('click');
-  return { at, raf, node, touch, root, doc, inputs, get state(){ return state; }, key(time, code, down = true) { at(time, () => root.fire(down ? 'keydown' : 'keyup', { code, target: node('arena') })); } };
+  const raf = time => at(time, () => { for (const frame of frames.splice(0)) frame(time); });
+  const resize = () => observer ? observedResize() : root.fire('resize');
+  raf(1000); if (autoStart) node('primary').fire('click');
+  return { at, raf, node, touch, root, doc, inputs, draws, sizes, resize, get pending(){ return frames.length; }, get state(){ return state; }, key(time, code, down = true) { at(time, () => root.fire(down ? 'keydown' : 'keyup', { code, target: node('arena') })); } };
 }
 function replay(frames, events, incoming = true) {
   const h = harness(incoming);
@@ -102,4 +104,47 @@ test('capped catch-up uses recent input times and reports raw RAF rate', () => {
   assert.deepEqual(h.inputs.map(i=>i.guardPressed),[false,false,true,false,false,false]);
   for(let t=1500;t<=2250;t+=250) h.raf(t);
   assert.equal(h.node('fps').textContent,'4 FPS');
+});
+
+
+test('ready scene sleeps at 120Hz; quality/resize invalidations coalesce into one static draw', () => {
+  for (const observer of [false,true]) {
+    const h = harness(false,{autoStart:false,observer});
+    assert.equal(h.draws.length,1); assert.equal(h.pending,0);
+    for(let i=1;i<=120;i++) h.raf(1000 + i*1000/120);
+    assert.equal(h.draws.length,1); assert.equal(h.state.tick,0);
+    h.at(2001,()=>{ h.node('quality').value='low'; h.node('quality').fire('change'); h.resize(); h.resize(); });
+    assert.equal(h.pending,1); h.raf(2010);
+    assert.equal(h.draws.length,2); assert.equal(h.draws.at(-1).dt,0); assert.equal(h.sizes.at(-1),'low');
+    assert.equal(h.pending,0);
+    h.at(2011,()=>h.node('touchToggle').fire('click')); assert.equal(h.node('touchControls').hidden,false);
+    h.at(2012,()=>h.node('primary').fire('click')); assert.equal(h.pending,1);
+    h.raf(2029); assert.equal(h.state.tick,1); assert.equal(h.pending,1);
+  }
+});
+test('paused scene freezes even as settings change; resume and restart schedule one active frame', () => {
+  const h=harness(false);
+  h.raf(1017); h.raf(1034); const tick=h.state.tick;
+  h.at(1040,()=>h.node('pause').fire('click')); assert.equal(h.pending,1);
+  h.raf(1050); const count=h.draws.length;
+  assert.equal(h.draws.at(-1).paused,true); assert.equal(h.draws.at(-1).dt,0); assert.equal(h.pending,0);
+  for(let i=1;i<=120;i++) h.raf(1050+i*1000/120);
+  assert.equal(h.draws.length,count); assert.equal(h.state.tick,tick);
+  h.at(2100,()=>{h.node('quality').value='low';h.node('quality').fire('change');h.resize();}); h.raf(2117);
+  assert.equal(h.draws.length,count+1); assert.equal(h.state.tick,tick);
+  h.at(3000,()=>h.node('primary').fire('click')); assert.equal(h.pending,1); h.raf(3017);
+  assert.equal(h.state.tick,tick+1); assert.equal(h.pending,1);
+  h.at(3020,()=>{h.doc.hidden=true;h.doc.fire('visibilitychange');}); h.raf(3034);
+  assert.equal(h.pending,0); assert.equal(h.state.paused,true);
+  h.at(4000,()=>{h.doc.hidden=false;h.node('secondary').fire('click');}); assert.equal(h.pending,1);
+  h.raf(4017); assert.equal(h.state.tick,1); assert.equal(h.state.paused,false);
+});
+test('defeat scene renders terminal frame, then sleeps until resize or retry', () => {
+  const h=harness(true); h.state.player.hp=10;
+  h.raf(1017); assert.equal(h.state.mode,'defeat'); assert.equal(h.draws.at(-1).mode,'defeat'); assert.equal(h.pending,0);
+  const count=h.draws.length;
+  h.raf(1050);h.raf(1100); assert.equal(h.draws.length,count);
+  h.at(1200,()=>h.resize());h.raf(1217); assert.equal(h.draws.length,count+1);assert.equal(h.pending,0);
+  h.at(1300,()=>h.node('primary').fire('click'));h.raf(1317);
+  assert.equal(h.state.mode,'playing');assert.equal(h.state.tick,1);assert.equal(h.pending,1);
 });
