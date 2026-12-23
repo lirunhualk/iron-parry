@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#101b25">
+  <title>铁之回响 · Iron Parry</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="game/engine.js"></script>
+  <script defer src="game/renderer.js"></script>
+  <script defer src="game/audio.js"></script>
+  <script defer src="game/main.js"></script>
+</head>
+<body>
+  <main class="game-shell">
+    <header class="masthead">
+      <div class="brand"><span class="crest" aria-hidden="true">刃</span><div><strong>铁之回响</strong><small>IRON PARRY / 第一幕</small></div></div>
+      <div class="toolbar" aria-label="游戏设置">
+        <label class="setting"><span>画质</span><select id="quality" aria-label="画质"><option value="auto">自动</option><option value="high">高</option><option value="medium">中</option><option value="low">低</option></select></label>
+        <button id="sound" type="button" aria-pressed="true">声音 开</button>
+        <button id="touchToggle" type="button" aria-pressed="false">触控</button>
+        <button id="pause" type="button" disabled>暂停 <kbd>Esc</kbd></button>
+      </div>
+    </header>
+    <section id="stage" class="stage" data-mode="ready" aria-label="铁之回响战斗区域">
+      <canvas id="arena" width="1000" height="560" aria-label="铁之回响战斗画面">请使用支持 Canvas 2D 的浏览器（如 Microsoft Edge）。</canvas>
+      <div class="top-shade" aria-hidden="true"></div>
+      <div class="hud boss-hud" aria-label="守门人状态">
+        <div class="hud-name boss-name"><span class="seal" id="seal1"></span><span class="seal" id="seal2"></span><strong>铜面守门人</strong><span id="phase">第一阶段</span></div>
+        <div class="bar boss-health"><div id="bossHp" class="fill"></div></div>
+        <div class="bar posture boss-posture"><div id="bossPosture" class="fill"></div><span>敌方架势</span></div>
+      </div>
+      <div id="combatHint" class="combat-hint" aria-live="off"></div>
+      <div class="player-hud hud" aria-label="玩家状态">
+        <div class="hud-name"><strong>流浪刃客</strong><span id="healthText">100 / 100</span></div>
+        <div class="bar player-health"><div id="playerHp" class="fill"></div></div>
+        <div class="bar posture player-posture"><div id="playerPosture" class="fill"></div><span>自身架势</span></div>
+        <div class="healing"><span class="flask">◈</span><span id="healText">3 次药葫芦</span><kbd>Q</kbd></div>
+      </div>
+      <div class="timing"><span id="fps">— FPS</span><span id="perfLabel">自动画质</span></div>
+      <div class="touch-controls" id="touchControls" aria-label="触摸操作" hidden>
+        <div class="dpad" aria-label="移动方向">
+          <button type="button" data-move="up" aria-label="向上">▲</button>
+          <button type="button" data-move="left" aria-label="向左">◀</button>
+          <button type="button" data-move="down" aria-label="向下">▼</button>
+          <button type="button" data-move="right" aria-label="向右">▶</button>
+        </div>
+        <div class="touch-actions"><button type="button" class="heal-touch" data-act="heal">药</button><button type="button" data-act="dodge">闪</button><button type="button" data-act="guard">弹</button><button type="button" data-act="attack">斩</button><button type="button" data-act="execute">决</button></div>
+      </div>
+      <section class="overlay" id="screen" aria-label="游戏菜单" role="dialog" aria-modal="true">
+        <div class="screen-card">
+          <div id="eyebrow" class="eyebrow">原创 · 单人剑术对决</div>
+          <h1 id="screenTitle">铁之回响</h1>
+          <div id="subtitle" class="subtitle">IRON PARRY</div>
+          <p id="screenBody">暮色落在山门。铜面守门人挡住去路。<br>不要只会进攻——听见铁声，等那一瞬，打破对手的架势。</p>
+          <div id="resultStats" class="result-stats" hidden></div>
+          <button id="primary" class="primary" type="button">拔刀 · 开始战斗 <span>↗</span></button>
+          <button id="secondary" class="secondary" type="button" hidden>重新挑战</button>
+          <p id="menuNote" class="menu-note">一场两阶段 Boss 战 · 练习时机 · 无需联网</p>
+        </div>
+      </section>
+    </section>
+    <section class="guide" aria-label="操作说明">
+      <div class="control"><kbd>W A S D</kbd>/<kbd>方向键</kbd><span>移动</span></div>
+      <div class="control"><kbd>J</kbd>/<kbd>鼠标左键</kbd><span>斩击</span></div>
+      <div class="control"><kbd>K</kbd>/<kbd>鼠标右键</kbd><span>弹反 / 按住格挡</span></div>
+      <div class="control"><kbd>空格</kbd>/<kbd>L</kbd><span>闪避</span></div>
+      <div class="control"><kbd>Q</kbd><span>治疗</span></div>
+      <div class="control"><kbd>F</kbd><span>架势崩解时斩决</span></div>
+    </section>
+    <footer><span>弹反窗口约 155ms；敌人出刀时按下 K。敌方普通斩击可格挡，「危」招式请闪避。</span><span>v0.1.0 · Canvas 2D</span></footer>
+  </main>
+</body>
+</html>
