@@ -158,14 +158,25 @@
     }
   }
   root.addEventListener('pointerup', releasePointer); root.addEventListener('pointercancel', releasePointer);
-  // Mouse auxiliary buttons do not produce separate pointerdown/up events when the
-  // primary button is already pressed. Maintain the guard from the buttons mask.
+  // Chorded mouse button changes arrive as pointermove with button=0 or 2.
+  // Ordinary movement has button=-1; its held mask is not a new press.
+  function releaseAbsentMouseButtons(event) {
+    if (event.pointerType !== 'mouse') return;
+    for (const [button, mask] of [[0, 1], [2, 2]]) {
+      if (!(event.buttons & mask)) clearPointer(`${event.pointerId}:${button}`, event);
+    }
+  }
   canvas.addEventListener('pointermove', event => {
-    if (event.pointerType !== 'mouse' || !ready || paused || state.mode !== 'playing') return;
-    const key = `${event.pointerId}:2`;
-    if ((event.buttons & 2) && !activePointers.has(key)) { setPointer(key, { action:'guard' }, event); }
-    if (!(event.buttons & 2)) clearPointer(key, event);
+    if (event.pointerType !== 'mouse' || !isPlaying()) return;
+    releaseAbsentMouseButtons(event);
+    const mask = event.button === 0 ? 1 : event.button === 2 ? 2 : 0;
+    if (mask && (event.buttons & mask)) {
+      setPointer(`${event.pointerId}:${event.button}`, { action: event.button === 2 ? 'guard' : 'attack' }, event);
+    }
   });
+  // Partial releases can also occur outside the canvas. Never start an action there.
+  root.addEventListener('pointermove', releaseAbsentMouseButtons);
+  canvas.addEventListener('lostpointercapture', releasePointer);
   touch.querySelectorAll('button').forEach(button => {
     button.addEventListener('pointerdown', event => {
       if (!ready || paused || state.mode !== 'playing') return;

@@ -148,3 +148,52 @@ test('defeat scene renders terminal frame, then sleeps until resize or retry', (
   h.at(1300,()=>h.node('primary').fire('click'));h.raf(1317);
   assert.equal(h.state.mode,'playing');assert.equal(h.state.tick,1);assert.equal(h.pending,1);
 });
+
+test('both mouse chord orders match keyboard attack/guard edges at each fixed tick', () => {
+  for (const first of [0,2]) for (const frames of [fast,slow]) {
+    const second=first===0?2:0, mask=button=>button===0?1:2;
+    const mouse=(type,button,buttons)=>h=>h.node('arena').fire(type,{pointerId:1,pointerType:'mouse',button,buttons});
+    const h=replay(frames,[
+      [1008,mouse('pointerdown',first,mask(first))],
+      [1020,mouse('pointermove',second,3)],
+      [1027,mouse('pointermove',first,mask(second))],
+      [1040,h=>h.root.fire('pointerup',{pointerId:1,pointerType:'mouse',button:second,buttons:0})]
+    ],false);
+    const a=first===0?'KeyJ':'KeyK', b=second===0?'KeyJ':'KeyK';
+    const k=replay(frames,[[1008,press(a)],[1020,press(b)],[1027,press(a,false)],[1040,press(b,false)]],false);
+    assert.deepEqual(h.inputs,k.inputs);
+    assert.deepEqual(h.state,k.state);
+  }
+});
+
+test('ordinary mouse motion with a held button after resume cannot synthesize a press', () => {
+  const h=harness(true);
+  h.at(1001,()=>h.node('arena').fire('pointerdown',{pointerId:1,pointerType:'mouse',button:2,buttons:2}));
+  h.at(1002,()=>h.node('pause').fire('click'));
+  h.raf(1017);
+  h.at(2000,()=>h.node('primary').fire('click'));
+  h.at(2005,()=>h.node('arena').fire('pointermove',{pointerId:1,pointerType:'mouse',button:-1,buttons:2}));
+  h.raf(2017);
+  assert.equal(h.inputs.at(-1).guardPressed,false);
+  assert.equal(h.inputs.at(-1).guardHeld,false);
+  assert.equal(h.state.player.hp,83);
+  assert.equal(h.state.stats.deflects,0);
+});
+
+test('outside partial release clears just the released button; genuine re-press works', () => {
+  const h=harness(false);
+  const mouse=(t,target,type,button,buttons)=>h.at(t,()=>target.fire(type,{pointerId:1,pointerType:'mouse',button,buttons}));
+  const canvas=h.node('arena');
+  mouse(1008,canvas,'pointerdown',2,2);h.raf(1017);
+  mouse(1020,canvas,'pointermove',0,3);h.raf(1034);
+  mouse(1040,h.root,'pointermove',2,1);h.raf(1051);
+  assert.equal(h.inputs.at(-1).guardHeld,false);
+  mouse(1055,h.root,'pointermove',2,3);h.raf(1067);
+  assert.equal(h.inputs.at(-1).guardHeld,false);
+  mouse(1070,canvas,'pointermove',2,1);
+  mouse(1072,canvas,'pointermove',2,3);h.raf(1084);
+  assert.equal(h.inputs.at(-1).guardPressed,true);
+  assert.equal(h.inputs.at(-1).guardHeld,true);
+  mouse(1090,canvas,'lostpointercapture',-1,3);h.raf(1101);
+  assert.equal(h.inputs.at(-1).guardHeld,false);
+});
